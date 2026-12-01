@@ -122,6 +122,7 @@ function initConnectionMonitor() {
 
     if (isConnected) {
       syncPendingOps();
+      flushAuditQueue();
     }
   });
 
@@ -134,12 +135,14 @@ function initConnectionMonitor() {
   window.addEventListener("online", () => {
     showToast("Internet connected: syncing...", "success", 2000);
     syncPendingOps();
+    flushAuditQueue();
   });
 
 
   setInterval(() => {
     if (isConnected) {
       syncPendingOps();
+      flushAuditQueue();
     }
   }, 15000);
 }
@@ -843,11 +846,16 @@ async function syncPurchaseOp(op) {
 
 
 // =========================
-// Authentication (Encrypted Hash Only) — Multi-User
+// Authentication & Security
 // =========================
 const AUTH_PATH = "AppAuth";
+const AUDIT_PATH = "AuditLogs";
+const AUDIT_QUEUE_LS_KEY = "vanasree_pending_audit_logs_v1";
+
 let authConfig = null;
 let currentUser = null;
+let auditFlushRunning = false;
+
 const MASKED_PASS = "********";
 
 
@@ -857,15 +865,372 @@ const DEFAULT_USERS_PLAINTEXT = {
 };
 
 
+function isSecureAuthContext() {
+  const localHosts = ["localhost", "127.0.0.1", "::1", "[::1]"];
+  const hostname = String(location.hostname || "").toLowerCase();
+
+  const securePage =
+    window.isSecureContext === true ||
+    location.protocol === "https:" ||
+    localHosts.includes(hostname);
+
+  let secureDatabase = false;
+
+  try {
+    secureDatabase =
+      new URL(firebaseConfig.databaseURL).protocol === "https:";
+  } catch {
+    secureDatabase = false;
+  }
+
+  return securePage && secureDatabase;
+}
+
+
+function requireSecureAuthContext() {
+  if (isSecureAuthContext()) {
+    return true;
+  }
+
+  showToast(
+    "Login and password changes require a secure HTTPS connection.",
+    "error",
+    3500
+  );
+  return false;
+}
+
+
+function getStrongPasswordPolicyError(password, username = "") {
+  if (typeof password !== "string" || password.length === 0) {
+    return "Password cannot be empty.";
+  }
+
+  if (password !== password.trim()) {
+    return "Password cannot start or end with spaces.";
+  }
+
+  if (password.length < 8) {
+    return "Password must be at least 8 characters long.";
+  }
+
+  if (!/[A-Z]/.test(password)) {
+    return "Password must include at least one uppercase letter.";
+  }
+
+  if (!/[a-z]/.test(password)) {
+    return "Password must include at least one lowercase letter.";
+  }
+
+  if (!/[0-9]/.test(password)) {
+    return "Password must include at least one number.";
+  }
+
+  if (!/[^A-Za-z0-9]/.test(password)) {
+    return "Password must include at least one special character.";
+  }
+
+  const normalizedPassword = password.toLowerCase();
+
+  const weakPasswordFragments = [
+    ...Object.values(DEFAULT_USERS_PLAINTEXT).map((value) =>
+      String(value).toLowerCase()
+    ),
+    "password",
+    "qwerty",
+    "letmein",
+    "welcome",
+    "admin123",
+    "sec123",
+    "secretary123",
+    "123456",
+    "111111"
+  ];
+
+  if (
+    weakPasswordFragments.some((fragment) =>
+      normalizedPassword.includes(fragment)
+    )
+  ) {
+    return "Choose a password that is not common or based on a default password.";
+  }
+
+  const normalizedUsername = String(username || "").trim().toLowerCase();
+
+  if (
+    normalizedUsername.length >= 4 &&
+    normalizedPassword.includes(normalizedUsername)
+  ) {
+    return "Password must not contain the username.";
+  }
+
+  return "";
+}
+
+
 async function sha256(text) {
+  if (!window.crypto || !window.crypto.subtle) {
+    throw new Error("Secure Web Crypto is not available.");
+  }
+
   const data = new TextEncoder().encode(text);
-  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+  const hashBuffer = await window.crypto.subtle.digest("SHA-256", data);
   const hashArray = Array.from(new Uint8Array(hashBuffer));
 
 
   return hashArray
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
+}
+
+
+// =========================
+// Audit Logging
+// =========================
+const AUDIT_SENSITIVE_FIELD_RE =
+  /password|pass|hash|token|secret|credential|authorization|api.?key/i;
+
+
+function sanitizeAuditAction(action) {
+  const safeAction = String(action || "unknown")
+    .trim()
+    .replace(/[^A-Za-z0-9._-]/g, "_")
+    .slice(0, 80);
+
+  return safeAction || "unknown";
+}
+
+
+function sanitizeAuditValue(value, depth = 0) {
+  if (value === null) {
+    return null;
+  }
+
+  if (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      return null;
+    }
+
+    return typeof value === "string" ? value.slice(0, 1000) : value;
+  }
+
+  if (depth >= 5) {
+    return "[truncated]";
+  }
+
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, 50)
+      .map((entry) => sanitizeAuditValue(entry, depth + 1));
+  }
+
+  if (typeof value === "object") {
+    const result = {};
+
+    for (const key of Object.keys(value).slice(0, 50)) {
+      if (AUDIT_SENSITIVE_FIELD_RE.test(key)) {
+        continue;
+      }
+
+      const safeKey = String(key)
+        .replace(/[.#$[\]/]/g, "_")
+        .slice(0, 100);
+
+      if (!safeKey) {
+        continue;
+      }
+
+      const safeValue = sanitizeAuditValue(value[key], depth + 1);
+
+      if (safeValue !== undefined) {
+        result[safeKey] = safeValue;
+      }
+    }
+
+    return result;
+  }
+
+  return undefined;
+}
+
+
+function sanitizeAuditDetails(details) {
+  const safeDetails = sanitizeAuditValue(
+    details && typeof details === "object" ? details : {}
+  );
+
+  if (
+    safeDetails &&
+    typeof safeDetails === "object" &&
+    !Array.isArray(safeDetails)
+  ) {
+    return safeDetails;
+  }
+
+  return {};
+}
+
+
+function createAuditId() {
+  try {
+    const key = db.ref(AUDIT_PATH).push().key;
+
+    if (key) {
+      return key;
+    }
+  } catch {
+    // Use a local fallback ID if Firebase cannot provide one.
+  }
+
+  return `audit_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+}
+
+
+function readAuditQueue() {
+  try {
+    const parsed = safeJsonParse(
+      localStorage.getItem(AUDIT_QUEUE_LS_KEY) || "[]",
+      []
+    );
+
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+
+    return parsed
+      .filter(
+        (event) =>
+          event &&
+          typeof event === "object" &&
+          typeof event.id === "string"
+      )
+      .map((event) => ({
+        id: event.id.slice(0, 120),
+        user: String(event.user || "anonymous").slice(0, 100),
+        action: sanitizeAuditAction(event.action),
+        clientTimestamp: Number.isFinite(Number(event.clientTimestamp))
+          ? Number(event.clientTimestamp)
+          : Date.now(),
+        details: sanitizeAuditDetails(event.details)
+      }));
+  } catch {
+    return [];
+  }
+}
+
+
+function writeAuditQueue(queue) {
+  try {
+    localStorage.setItem(AUDIT_QUEUE_LS_KEY, JSON.stringify(queue));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+
+function enqueueAuditEvent(event) {
+  try {
+    const queue = readAuditQueue();
+
+    if (!queue.some((queuedEvent) => queuedEvent.id === event.id)) {
+      queue.push(event);
+    }
+
+    if (!writeAuditQueue(queue)) {
+      console.warn("Audit event could not be stored locally.");
+      return false;
+    }
+
+    return true;
+  } catch {
+    console.warn("Audit event could not be stored locally.");
+    return false;
+  }
+}
+
+
+async function writeAuditRecord(event) {
+  const safeId = String(event.id || "")
+    .replace(/[^A-Za-z0-9_-]/g, "")
+    .slice(0, 120);
+
+  if (!safeId) {
+    throw new Error("Invalid audit record ID.");
+  }
+
+  const record = {
+    user: String(event.user || "anonymous").slice(0, 100),
+    action: sanitizeAuditAction(event.action),
+    timestamp: firebase.database.ServerValue.TIMESTAMP,
+    clientTimestamp: Number.isFinite(Number(event.clientTimestamp))
+      ? Number(event.clientTimestamp)
+      : Date.now(),
+    details: sanitizeAuditDetails(event.details)
+  };
+
+  await db.ref(`${AUDIT_PATH}/${safeId}`).set(record);
+}
+
+
+async function logAuditEvent(action, details = {}) {
+  const event = {
+    id: createAuditId(),
+    user: currentUser ? String(currentUser).slice(0, 100) : "anonymous",
+    action: sanitizeAuditAction(action),
+    clientTimestamp: Date.now(),
+    details: sanitizeAuditDetails(details)
+  };
+
+  if (isConnected && isSecureAuthContext()) {
+    try {
+      await writeAuditRecord(event);
+      return true;
+    } catch {
+      // Keep the audit event locally and retry when Firebase reconnects.
+    }
+  }
+
+  return enqueueAuditEvent(event);
+}
+
+
+async function flushAuditQueue() {
+  if (auditFlushRunning || !isConnected || !isSecureAuthContext()) {
+    return;
+  }
+
+  auditFlushRunning = true;
+
+  try {
+    const queue = readAuditQueue();
+
+    for (const event of queue) {
+      if (!isConnected) {
+        break;
+      }
+
+      try {
+        await writeAuditRecord(event);
+
+        const latestQueue = readAuditQueue();
+        const remainingEvents = latestQueue.filter(
+          (queuedEvent) => queuedEvent.id !== event.id
+        );
+
+        writeAuditQueue(remainingEvents);
+      } catch {
+        // Stop this pass; the event remains queued for a later retry.
+        break;
+      }
+    }
+  } finally {
+    auditFlushRunning = false;
+  }
 }
 
 
@@ -897,6 +1262,10 @@ async function buildDefaultUsersHashMap() {
 
 
 async function ensureAuthLoaded() {
+  if (!isSecureAuthContext()) {
+    throw new Error("A secure context is required for authentication.");
+  }
+
   if (authConfig) return authConfig;
 
 
@@ -984,6 +1353,10 @@ async function ensureAuthLoaded() {
 
 async function changePasswordPrompt() {
   try {
+    if (!requireSecureAuthContext()) {
+      return;
+    }
+
     if (!currentUser) {
       showToast("Please login first", "error");
       return;
@@ -1000,32 +1373,39 @@ async function changePasswordPrompt() {
     }
 
 
-    const oldPass = prompt(`Enter OLD password for "${currentUser}":`);
+    const oldPass = prompt("Enter your current password:");
     if (oldPass === null) return;
 
 
-    if ((await sha256(oldPass)) !== userHash) {
-      showToast("Old password is wrong!", "error");
+    if ((await sha256(oldPass.trim())) !== userHash) {
+      showToast("Current password is incorrect.", "error");
       return;
     }
 
 
-    const newPass1 = prompt("Enter NEW password (min 4 chars):");
+    const newPass1 = prompt(
+      "Enter a new password (8+ characters, uppercase, lowercase, number and special character):"
+    );
     if (newPass1 === null) return;
 
 
-    if (newPass1.trim().length < 4) {
-      showToast("Password too short!", "error");
+    const policyError = getStrongPasswordPolicyError(
+      newPass1,
+      currentUser
+    );
+
+    if (policyError) {
+      showToast(policyError, "error", 3500);
       return;
     }
 
 
-    const newPass2 = prompt("Confirm NEW password:");
+    const newPass2 = prompt("Confirm your new password:");
     if (newPass2 === null) return;
 
 
     if (newPass1 !== newPass2) {
-      showToast("Password not matching!", "error");
+      showToast("Passwords do not match.", "error");
       return;
     }
 
@@ -1037,7 +1417,7 @@ async function changePasswordPrompt() {
     authConfig.users[currentUser] = newHash;
 
 
-    // Update remembered credentials only for the active remembered user.
+    // Preserve the existing Remember behavior for the active remembered user.
     if (localStorage.getItem("rememberedUser") === currentUser) {
       localStorage.setItem("rememberedHash", newHash);
       localStorage.removeItem("rememberedPass");
@@ -1052,9 +1432,10 @@ async function changePasswordPrompt() {
     }
 
 
+    void logAuditEvent("password_change");
     showToast("Password updated successfully!", "success");
-  } catch (e) {
-    console.error(e);
+  } catch {
+    console.error("Password change failed.");
     showToast("Password change failed!", "error");
   }
 }
@@ -1067,14 +1448,18 @@ async function handleLogin() {
     const loginError = document.getElementById("loginError");
 
 
-    const username = (userEl?.value || "").trim();
-    const password = (passEl?.value || "").trim();
-    const remember = !!document.getElementById("rememberMe")?.checked;
-
-
     if (loginError) {
       loginError.style.display = "none";
     }
+
+    if (!requireSecureAuthContext()) {
+      return;
+    }
+
+
+    const username = (userEl?.value || "").trim();
+    const password = (passEl?.value || "").trim();
+    const remember = !!document.getElementById("rememberMe")?.checked;
 
 
     const cfg = await ensureAuthLoaded();
@@ -1139,16 +1524,21 @@ async function handleLogin() {
     if (appSection) appSection.style.display = "block";
 
 
+    void logAuditEvent("login");
     switchTab("salesTab");
-    showToast(`Login successful (${currentUser})`, "success");
-  } catch (e) {
-    console.error(e);
+    showToast("Login successful", "success");
+  } catch {
+    console.error("Authentication check failed.");
     showToast("Login error", "error");
   }
 }
 
 
 function handleLogout() {
+  if (currentUser) {
+    void logAuditEvent("logout");
+  }
+
   currentUser = null;
 
 
@@ -1294,12 +1684,12 @@ async function registerPwaServiceWorker() {
 
     // Check for a newer sw.js when the app is opened online.
     if (navigator.onLine) {
-      registration.update().catch((error) => {
-        console.warn("Service Worker update check failed:", error);
+      registration.update().catch(() => {
+        console.warn("Service Worker update check failed.");
       });
     }
-  } catch (error) {
-    console.warn("Service Worker registration failed:", error);
+  } catch {
+    console.warn("Service Worker registration failed.");
   }
 }
 
@@ -1418,14 +1808,16 @@ window.addEventListener("load", async () => {
 
 
   initConnectionMonitor();
-  queueInit().catch((err) => {
-    console.error("Queue initialization error:", err);
+  queueInit().catch(() => {
+    console.error("Queue initialization error.");
   });
 
 
-  ensureAuthLoaded().catch((err) => {
-    console.error("Auth error:", err);
-  });
+  if (isSecureAuthContext()) {
+    ensureAuthLoaded().catch(() => {
+      console.error("Authentication initialization failed.");
+    });
+  }
 
 
   if (typeof loadItemsFromFirebase === "function") {
