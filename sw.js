@@ -3,7 +3,7 @@
 // including GitHub Pages deployments with a repository subpath.
 
 const CACHE_PREFIX = "vanasree-eco-shop-";
-const CACHE_NAME = `${CACHE_PREFIX}v1`;
+const CACHE_NAME = `${CACHE_PREFIX}v2`;
 
 const APP_SHELL_FILES = [
   "./index.html",
