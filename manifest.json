@@ -1,0 +1,19 @@
+{
+  "id": "./index.html",
+  "name": "Vanasree Eco Shop Web App",
+  "short_name": "Vanasree",
+  "description": "Vanasree Eco Shop sales, inventory and cash book app.",
+  "lang": "en",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#2E7D32",
+  "icons": [
+    {
+      "src": "./logo.png",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

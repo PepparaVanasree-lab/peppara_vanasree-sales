@@ -5,8 +5,17 @@
   <meta name="viewport"
         content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#2E7D32">
+  <meta name="application-name" content="Vanasree Eco Shop">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Vanasree Eco Shop">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+
   <title>Vanasree Eco Shop Web App</title>
-  <link rel="icon" type="image/png" href="logo.png">
+
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" href="./logo.png">
+  <link rel="apple-touch-icon" href="./logo.png">
 
   <!-- Firebase SDKs -->
   <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
@@ -19,7 +28,7 @@
         rel="stylesheet">
 
   <!-- External CSS -->
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="./style.css">
 </head>
 
 <body>
@@ -472,11 +481,11 @@
   </div>
 
   <!-- Modular JavaScript Files -->
-  <script src="data.js"></script>
-  <script src="app.js"></script>
-  <script src="inventory.js"></script>
-  <script src="sales.js"></script>
-  <script src="cashbook.js"></script>
-  <script src="pdf.js"></script>
+  <script src="./data.js"></script>
+  <script src="./app.js"></script>
+  <script src="./inventory.js"></script>
+  <script src="./sales.js"></script>
+  <script src="./cashbook.js"></script>
+  <script src="./pdf.js"></script>
 </body>
 </html>
