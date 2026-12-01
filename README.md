@@ -1,37 +1,87 @@
 # 🌿 Peppara Vanasree Eco Shop — Inventory & Sales Management System
 
-An offline-first web application built for **Peppara Eco Tourism EDC (Vanasree Eco Shop)** to manage daily billing, inventory stock, purchases, returns, cashbook remittances, and official A4 register printing.
+A Vanilla JavaScript web application for **Peppara Eco Tourism EDC (Vanasree Eco Shop)**. It manages sales, inventory, purchases, returns, cash-book remittances, and A4 print/PDF reports. The app uses Firebase Realtime Database and can be installed as a Progressive Web App (PWA).
 
 ---
 
-## ✨ Key Features
+## ✨ Features
 
-- **Offline-First Architecture:** Works seamlessly even without an internet connection using **IndexedDB** (`vanasree_pending_db_v1`) with an automatic `localStorage` fallback. All pending operations automatically sync when the internet returns.
-- **Zero-Drift Deterministic Stock:** Live stock is always calculated deterministically (`baseStock + pendingDelta`), with pre-write queue deletion and automatic rollback on failure to prevent race conditions or double-subtraction.
-- **Smart Billing & Auto-Merge:**
-  - Automatically merges same-day, same-item sales into a single bill row.
-  - Supports in-place **Edit** and **Delete** of bills with automatic stock and cashbook adjustments.
-- **Inventory & Price-Variant Management:**
-  - Pre-loaded with 189 Vanasree items for 1-click bulk import.
-  - Searchable modal for **Add Purchase** and **Return Stock**.
-  - Automatically creates a price-variant item (`Item Name (₹NewMRP)`) when new stock arrives at a different MRP, keeping old stock intact.
-- **Automated Cash Book:**
-  - Exact daily income recalculation (`DailySales`) paired with bank remittance tracking (`Remittances`).
-  - Automatic monthly opening and closing balance carry-forward (`Balances`).
-- **Official Print & PDF Engine:**
-  - **Cash Book:** Auto-fitted to a single **A4 Portrait** page.
-  - **Monthly Stock-cum-Sales Register:** Auto-fitted width for **A4 Landscape** with dynamic calendar days (28/29/30/31 days) and historical stock reconstruction.
+### 📱 Installable PWA
+
+- Installable on supported Android, iOS, and desktop browsers.
+- Uses relative paths (`./`) for compatibility with GitHub Pages repository subpaths.
+- The Service Worker caches the local app shell so it can open after the app has been visited online.
+- The Service Worker does **not** cache Firebase Realtime Database or Firebase API requests.
+
+### 🔌 Offline Queue
+
+- Sales, sales edits/deletions, purchases, returns, and remittance changes can be queued while offline.
+- Pending operations are stored in IndexedDB (`vanasree_pending_db_v1`), with a `localStorage` fallback.
+- Queued operations are retried when the Firebase connection returns.
+- Sales and cash-book screens can display applicable pending changes.
+
+**Offline limitations:** This is not a complete offline replica of Firebase. Initial authentication and Firebase-backed reads depend on connectivity. Direct inventory item add/edit/delete and bulk import require an internet connection. Creating a new price-variant item also requires a connection. The app does not provide a guaranteed offline login after a full reload.
+
+### 📦 Inventory & Stock
+
+- Search and manage inventory items.
+- Add, edit, and delete items directly in Firebase.
+- Add purchases and record stock returns through a searchable modal.
+- Queue purchases and returns while offline.
+- Create a separate price-variant item when a purchase uses a different MRP, preserving the existing item and its stock.
+- For supported queued operations, displayed stock is calculated from Firebase-loaded base stock plus remaining pending stock changes.
+
+### 🧾 Sales
+
+- Record daily sales.
+- View, edit, and delete bills.
+- Search for items while entering a sale.
+- Merge same-day, same-item sales when the relevant pending or server data is available.
+- Recalculate the daily sales total after synced sale changes.
+- Queue supported sale operations while offline.
+
+### 📒 Cash Book
+
+- Load a selected month and year.
+- Calculate daily income, remittances, and opening/closing balances.
+- Show pending income and remittance changes.
+- Carry the previous month’s closing balance forward as the next month’s opening balance.
+- Save the current month’s closing balance when connected and when there are no pending operations.
+
+### 🖨️ Print & PDF Reports
+
+- Monthly Sales PDF.
+- Stock Details report for a selected date.
+- Cash Book PDF.
+- Print layouts target A4 portrait or landscape, depending on the report.
+- Stock history is reconstructed from recorded sales, purchases, and returns. Historical stock may not be exact for dates before an unrecorded manual stock adjustment, because manual stock edits are not stored as dated stock transactions.
+
+### 🔐 Authentication & Audit Logging
+
+- The login screen does not display default credential hints.
+- Password changes require at least 8 characters, including uppercase, lowercase, numeric, and special characters, and reject several common/default patterns.
+- The password policy applies when changing a password; existing accounts are not automatically forced to change their passwords.
+- Login and password changes require a secure context, such as HTTPS.
+- Audit events include the acting username, action, timestamps, and sanitized details. Events cover login/logout, password changes, sales changes, inventory changes, purchases, returns, bulk imports, and remittance updates.
+- Audit events are written to Firebase under `AuditLogs` when possible. Events created offline are held in `localStorage` and retried when connected.
+
+**Security limitations:** Authentication and audit logging are currently client-side. The app compares SHA-256 password digests stored under `AppAuth`; SHA-256 is not a password-storage algorithm, and this is not equivalent to Firebase Authentication. The Remember feature stores a credential hash in browser `localStorage`. Audit events are client-generated and should be treated as best-effort records, not tamper-proof evidence.
+
+The current bootstrap defaults remain in client-side code for compatibility. Removing the login-screen hint does not make those defaults secret or force users to change them. Change them immediately and do not rely on the custom login screen as database access control. For production use, migrate to Firebase Authentication, enforce access with Realtime Database Security Rules, and use trusted server-side logging (for example, Cloud Functions) for authoritative audit records.
 
 ---
 
-## 🗂️ Project Structure & Script Load Order
+## 🗂️ Project Structure
 
 ```text
-├── index.html      # Main UI layout (Login, Sales, Inventory, Cashbook, Print Preview)
-├── style.css       # Responsive styling & print media rules
-├── data.js         # Master list of 189 Vanasree items (BULK_DATA)
-├── app.js          # Firebase init, SHA-256 auth, IndexedDB queue & atomic sync engine
-├── inventory.js    # Inventory CRUD, bulk import, purchase/return modal & MRP variants
-├── sales.js        # Billing, auto-merge, edit/delete sales flows
-├── cashbook.js     # Monthly cashbook, remittances & abstract balance calculation
-└── pdf.js          # A4 Portrait (Cashbook) & A4 Landscape (Monthly Register) print engine
+├── index.html       # Login and application UI
+├── style.css        # Responsive styling and print rules
+├── data.js          # Predefined inventory data for bulk import
+├── app.js           # Firebase setup, login, offline queue, sync, PWA registration, audit helper
+├── inventory.js     # Inventory management, purchases, returns, price variants
+├── sales.js         # Billing, sale merging, editing, and deletion
+├── cashbook.js      # Monthly cash book, remittances, and balance calculations
+├── pdf.js           # Sales, stock-details, and cash-book print/PDF reports
+├── manifest.json    # PWA name, theme, start URL, and icons
+├── sw.js             # App-shell caching and Service Worker updates
+└── logo.png          # App icon
